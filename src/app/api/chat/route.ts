@@ -1,101 +1,133 @@
-import { NextRequest } from 'next/server';
+import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies } from '@/lib/cycleclient';
+import { getFeVersion } from '@/lib/fe-version';
 
-export async function POST(req: NextRequest) {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
+function randomHex(len: number): string {
+  const bytes = new Uint8Array(len / 2);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function buildFeSignals(): string {
+  const signals = {
+    start: Date.now(),
+    events: [
+      { name: 'startNewChat_free', delta: 30 + Math.floor(Math.random() * 50) },
+      { name: 'action', delta: 500 + Math.floor(Math.random() * 500), trusted: true },
+    ],
+    end: 1000 + Math.floor(Math.random() * 2000),
+  };
+  return btoa(JSON.stringify(signals));
+}
+
+export async function POST(req: Request) {
+  const { messages, model, vqdHash } = await req.json();
+
+  if (!vqdHash) {
     return new Response(
-      `data: ${JSON.stringify({ error: 'API key not configured' })}\n\ndata: [DONE]\n\n`,
-      { status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } }
+      `data: ${JSON.stringify({ error: 'Missing VQD hash' })}\n\ndata: [DONE]\n\n`,
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
     );
   }
 
-  const { messages, model } = await req.json();
+  await ensureSession();
+  const feVersion = await getFeVersion();
+  const client = await getCycleTLS();
+  const cookies = getCookieString();
 
-  const anthropicMessages = messages.map((m: { role: string; content: string }) => ({
+  const duckMessages = messages.map((m: { role: string; content: string }) => ({
     role: m.role,
-    content: m.content,
+    content: m.role === 'user' ? [{ type: 'text', text: m.content }] : m.content,
   }));
 
+  const requestBody = JSON.stringify({
+    model: model || 'gpt-6-luna',
+    messages: duckMessages,
+    canUseTools: true,
+    reasoningEffort: 'none',
+    canUseApproxLocation: null,
+    canDelegateImageGeneration: null,
+    replySuggestionsVersion: 1,
+    canShowGreeting: false,
+  });
+
+  const requestHeaders = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Cache-Control': 'no-cache',
+    Pragma: 'no-cache',
+    Origin: 'https://duckduckgo.com',
+    Referer: 'https://duckduckgo.com/',
+    'X-Vqd-Hash-1': vqdHash,
+    'x-duckai-continuation': 'resubmit-context',
+    'x-duckai-consent-purposes': 'user-location,image-generation,web-search',
+    'x-duckai-tool-approval': 'web-search',
+    'x-duckai-response-id': crypto.randomUUID(),
+    'x-fe-version': feVersion,
+    'x-fe-signals': buildFeSignals(),
+    'x-ddg-journey-id': randomHex(32),
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-origin',
+    'Sec-GPC': '1',
+    Priority: 'u=0',
+    ...(cookies ? { Cookie: cookies } : {}),
+  };
+
   try {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model: model || 'claude-sonnet-4-20250514',
-        max_tokens: 4096,
-        system: 'You are Goose, a helpful AI assistant on Goose.ai. Be concise, helpful, and friendly.',
-        messages: anthropicMessages,
-        stream: true,
-      }),
+    const chatRes = await client.post('https://duckduckgo.com/duckchat/v1/chat', {
+      body: requestBody,
+      ja3: BROWSER_JA3,
+      userAgent: BROWSER_UA,
+      http2Fingerprint: CHROME_H2,
+      timeout: 60000,
+      headers: requestHeaders,
     });
 
-    if (!response.ok) {
-      const errText = await response.text();
+    captureResponseCookies(chatRes.headers);
+
+    if (chatRes.status !== 200) {
+      const errText = typeof chatRes.data === 'string' ? chatRes.data : JSON.stringify(chatRes.data);
       return new Response(
-        `data: ${JSON.stringify({ error: `API error ${response.status}: ${errText.slice(0, 200)}` })}\n\ndata: [DONE]\n\n`,
-        { status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } }
+        `data: ${JSON.stringify({ error: `duck.ai ${chatRes.status}: ${errText?.slice(0, 300) || 'unknown'}` })}\n\ndata: [DONE]\n\n`,
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
       );
     }
 
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
+    const rawVqdHeader = chatRes.headers['x-vqd-hash-1'] || chatRes.headers['X-Vqd-Hash-1'] || '';
+    const rawNextVqd = Array.isArray(rawVqdHeader) ? rawVqdHeader[0] : rawVqdHeader;
+    const body = typeof chatRes.data === 'string' ? chatRes.data : await chatRes.text();
 
     const stream = new ReadableStream({
-      async start(controller) {
+      start(controller) {
         const encoder = new TextEncoder();
-        let buffer = '';
+        const lines = body.split('\n');
 
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed || !trimmed.startsWith('data: ')) continue;
+          const data = trimmed.slice(6).trim();
 
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
+          if (data === '[DONE]') break;
+          if (data.startsWith('[') || !data) continue;
 
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (!trimmed || !trimmed.startsWith('data: ')) continue;
-              const data = trimmed.slice(6).trim();
-              if (data === '[DONE]') continue;
-
-              try {
-                const parsed = JSON.parse(data);
-
-                if (parsed.type === 'content_block_delta' && parsed.delta?.text) {
-                  controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({ message: parsed.delta.text })}\n\n`)
-                  );
-                }
-
-                if (parsed.type === 'message_stop') {
-                  controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-                }
-
-                if (parsed.type === 'error') {
-                  controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({ error: parsed.error?.message || 'Unknown error' })}\n\n`)
-                  );
-                }
-              } catch {
-                // skip unparseable events
-              }
+          try {
+            const parsed = JSON.parse(data);
+            if (parsed.role === 'assistant' && parsed.message) {
+              controller.enqueue(
+                encoder.encode(`data: ${JSON.stringify({ message: parsed.message })}\n\n`)
+              );
             }
-          }
-
-          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        } catch (err) {
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({ error: 'Stream interrupted' })}\n\ndata: [DONE]\n\n`)
-          );
-        } finally {
-          controller.close();
+          } catch {}
         }
+
+        if (rawNextVqd) {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ nextVqdRaw: rawNextVqd })}\n\n`)
+          );
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
       },
     });
 
@@ -107,9 +139,10 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err) {
+    console.error('[chat]', err instanceof Error ? err.message : err);
     return new Response(
-      `data: ${JSON.stringify({ error: 'Failed to connect to AI service' })}\n\ndata: [DONE]\n\n`,
-      { status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } }
+      `data: ${JSON.stringify({ error: `Failed: ${err instanceof Error ? err.message : String(err)}` })}\n\ndata: [DONE]\n\n`,
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
     );
   }
 }

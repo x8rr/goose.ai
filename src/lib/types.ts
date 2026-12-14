@@ -23,8 +23,12 @@ export interface Model {
 }
 
 export const MODELS: Model[] = [
-  { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4', provider: 'Anthropic' },
-  { id: 'claude-haiku-4-20250414', name: 'Claude Haiku 4', provider: 'Anthropic' },
+  { id: 'gpt-6-luna', name: 'GPT-6 Luna', provider: 'OpenAI' },
+  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', provider: 'Anthropic' },
+  { id: 'mistral-small-2603', name: 'Mistral Small', provider: 'Mistral AI' },
+  { id: 'gpt-5.4-mini', name: 'GPT 5.4 Mini', provider: 'OpenAI' },
+  { id: 'tinfoil/gemma4-31b', name: 'Gemma 4 31B', provider: 'Google' },
+  { id: 'tinfoil/gpt-oss-120b', name: 'GPT OSS 120B', provider: 'Tinfoil' },
 ];
 
 export const DEFAULT_MODEL = MODELS[0].id;

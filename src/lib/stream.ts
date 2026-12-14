@@ -2,6 +2,8 @@ export interface StreamEvent {
   message?: string;
   error?: string;
   done?: boolean;
+  nextVqdHash?: string;
+  nextVqdRaw?: string;
 }
 
 export async function* streamChat(

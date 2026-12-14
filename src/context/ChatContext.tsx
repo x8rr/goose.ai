@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { Conversation, Message } from '@/lib/types';
 import { DEFAULT_MODEL } from '@/lib/types';
 import { streamChat } from '@/lib/stream';
+import { getVqdHash, solveNextVqd, setNextVqdHash, clearVqdHash } from '@/lib/vqd';
 
 interface ChatContextValue {
   conversations: Conversation[];
@@ -48,6 +49,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     saveConversations(conversations);
   }, [conversations]);
+
+  useEffect(() => {
+    getVqdHash().catch(() => {});
+  }, []);
 
   const activeConversation = conversations.find(c => c.id === activeId) || null;
 
@@ -121,6 +126,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     abortRef.current = controller;
 
     try {
+      let vqdHash: string;
+      try {
+        vqdHash = await getVqdHash();
+      } catch {
+        clearVqdHash();
+        vqdHash = await getVqdHash();
+      }
+
       const targetConvo = updatedConvos.find(c => c.id === convoId)!;
       const apiMessages = targetConvo.messages.map(m => ({
         role: m.role,
@@ -130,7 +143,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: apiMessages, model }),
+        body: JSON.stringify({
+          messages: apiMessages,
+          model,
+          vqdHash,
+          userAgent: navigator.userAgent,
+        }),
         signal: controller.signal,
       });
 
@@ -144,8 +162,15 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       for await (const event of streamChat(reader)) {
         if (event.done) break;
         if (event.error) {
+          if (event.error.includes('418') || event.error.includes('403')) {
+            clearVqdHash();
+          }
           accumulated += `\n\n*Error: ${event.error}*`;
           break;
+        }
+        if (event.nextVqdRaw) {
+          solveNextVqd(event.nextVqdRaw).then(setNextVqdHash).catch(() => {});
+          continue;
         }
         if (event.message) {
           accumulated += event.message;
