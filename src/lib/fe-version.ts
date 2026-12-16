@@ -10,7 +10,7 @@ export async function getFeVersion(): Promise<string> {
   }
 
   try {
-    const res = await fetch('https://duckduckgo.com/', {
+    const res = await fetch('https://duck.ai/', {
       headers: { Accept: 'text/html', 'User-Agent': BROWSER_UA },
     });
     const html = await res.text();
@@ -31,7 +31,7 @@ export async function getFeVersion(): Promise<string> {
   } catch {}
 
   cachedFeVersion =
-    'serp_20261214_071747_ET-db567bd8705e154ae1cb4a5ae4a39c5d7d6cee5c';
+    'serp_20261215_161530_ET-855157a07906113c27055f46112647fd353af42f';
   cachedAt = Date.now();
   return cachedFeVersion;
 }

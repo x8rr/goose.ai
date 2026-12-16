@@ -1,13 +1,14 @@
-import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies } from '@/lib/cycleclient';
+import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies, refreshAuth } from '@/lib/cycleclient';
 import { getFeVersion } from '@/lib/fe-version';
 
 export async function GET() {
   try {
     await ensureSession();
+    await refreshAuth();
     const feVersion = await getFeVersion();
     const client = await getCycleTLS();
 
-    const res = await client.get('https://duckduckgo.com/duckchat/v1/status', {
+    const res = await client.get('https://duck.ai/duckchat/v1/status', {
       ja3: BROWSER_JA3,
       userAgent: BROWSER_UA,
       http2Fingerprint: CHROME_H2,

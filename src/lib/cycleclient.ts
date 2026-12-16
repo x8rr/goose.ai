@@ -60,7 +60,7 @@ export function getCookieString(): string {
 export async function ensureSession(): Promise<void> {
   if (sessionReady) return;
   const client = await getCycleTLS();
-  const res = await client.get('https://duckduckgo.com/', {
+  const res = await client.get('https://duck.ai/', {
     ja3: BROWSER_JA3,
     userAgent: BROWSER_UA,
     http2Fingerprint: CHROME_H2,
@@ -82,6 +82,37 @@ export async function ensureSession(): Promise<void> {
 export function captureResponseCookies(headers: Record<string, any>) {
   const sc = headers['Set-Cookie'] || headers['set-cookie'];
   mergeCookies(parseCookieHeader(sc));
+}
+
+export async function refreshAuth(): Promise<void> {
+  const client = await getCycleTLS();
+  const cookies = getCookieString();
+  const commonHeaders = {
+    Accept: '*/*',
+    'Accept-Language': 'en-US,en;q=0.9',
+    Origin: 'https://duck.ai',
+    Referer: 'https://duck.ai/',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-origin',
+    ...(cookies ? { Cookie: cookies } : {}),
+  };
+
+  const tokenRes = await client.get('https://duck.ai/duckchat/v1/auth/token', {
+    ja3: BROWSER_JA3,
+    userAgent: BROWSER_UA,
+    http2Fingerprint: CHROME_H2,
+    headers: commonHeaders,
+  });
+  captureResponseCookies(tokenRes.headers);
+
+  const capRes = await client.get('https://duck.ai/duckchat/v1/capabilities', {
+    ja3: BROWSER_JA3,
+    userAgent: BROWSER_UA,
+    http2Fingerprint: CHROME_H2,
+    headers: { ...commonHeaders, Cookie: getCookieString() },
+  });
+  captureResponseCookies(capRes.headers);
 }
 
 export function resetSession() {

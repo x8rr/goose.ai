@@ -1,4 +1,4 @@
-import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies } from '@/lib/cycleclient';
+import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies, refreshAuth } from '@/lib/cycleclient';
 import { getFeVersion } from '@/lib/fe-version';
 
 function randomHex(len: number): string {
@@ -30,6 +30,7 @@ export async function POST(req: Request) {
   }
 
   await ensureSession();
+  await refreshAuth();
   const feVersion = await getFeVersion();
   const client = await getCycleTLS();
   const cookies = getCookieString();
@@ -56,8 +57,8 @@ export async function POST(req: Request) {
     'Accept-Language': 'en-US,en;q=0.9',
     'Cache-Control': 'no-cache',
     Pragma: 'no-cache',
-    Origin: 'https://duckduckgo.com',
-    Referer: 'https://duckduckgo.com/',
+    Origin: 'https://duck.ai',
+    Referer: 'https://duck.ai/',
     'X-Vqd-Hash-1': vqdHash,
     'x-duckai-continuation': 'resubmit-context',
     'x-duckai-consent-purposes': 'user-location,image-generation,web-search',
@@ -75,7 +76,7 @@ export async function POST(req: Request) {
   };
 
   try {
-    const chatRes = await client.post('https://duckduckgo.com/duckchat/v1/chat', {
+    const chatRes = await client.post('https://duck.ai/duckchat/v1/chat', {
       body: requestBody,
       ja3: BROWSER_JA3,
       userAgent: BROWSER_UA,

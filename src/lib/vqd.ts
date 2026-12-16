@@ -23,7 +23,7 @@ async function solveChallenge(challengeB64: string, feVersion: string, ua: strin
   );
   result.client_hashes = hashed;
 
-  result.meta.origin = 'https://duckduckgo.com';
+  result.meta.origin = 'https://duck.ai';
   result.meta.stack = feVersion;
   result.meta.duration = 5 + Math.floor(Math.random() * 35);
 
