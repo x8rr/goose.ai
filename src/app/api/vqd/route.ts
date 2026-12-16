@@ -1,26 +1,36 @@
-import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies, refreshAuth } from '@/lib/cycleclient';
+import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies, refreshAuth, fullSessionRefresh } from '@/lib/cycleclient';
 import { getFeVersion } from '@/lib/fe-version';
+
+async function fetchStatus() {
+  const client = await getCycleTLS();
+  return client.get('https://duck.ai/duckchat/v1/status', {
+    ja3: BROWSER_JA3,
+    userAgent: BROWSER_UA,
+    http2Fingerprint: CHROME_H2,
+    headers: {
+      'x-vqd-accept': '1',
+      'Cache-Control': 'no-store',
+      Accept: '*/*',
+      Cookie: getCookieString(),
+    },
+  });
+}
 
 export async function GET() {
   try {
     await ensureSession();
     await refreshAuth();
     const feVersion = await getFeVersion();
-    const client = await getCycleTLS();
 
-    const res = await client.get('https://duck.ai/duckchat/v1/status', {
-      ja3: BROWSER_JA3,
-      userAgent: BROWSER_UA,
-      http2Fingerprint: CHROME_H2,
-      headers: {
-        'x-vqd-accept': '1',
-        'Cache-Control': 'no-store',
-        Accept: '*/*',
-        Cookie: getCookieString(),
-      },
-    });
-
+    let res = await fetchStatus();
     captureResponseCookies(res.headers);
+
+    if (res.status === 418 || res.status === 403) {
+      console.log(`[vqd] got ${res.status}, resetting session and retrying...`);
+      await fullSessionRefresh();
+      res = await fetchStatus();
+      captureResponseCookies(res.headers);
+    }
 
     if (res.status !== 200) {
       return Response.json(

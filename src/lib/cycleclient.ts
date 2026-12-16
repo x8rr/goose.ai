@@ -32,6 +32,8 @@ export function getCycleTLS(): Promise<CycleTLSClient> {
 
 let sessionCookies: Record<string, string> = {};
 let sessionReady = false;
+let sessionCreatedAt = 0;
+const SESSION_TTL = 5 * 60 * 1000;
 
 function parseCookieHeader(setCookie: string | string[] | undefined): Record<string, string> {
   const cookies: Record<string, string> = {};
@@ -58,7 +60,8 @@ export function getCookieString(): string {
 }
 
 export async function ensureSession(): Promise<void> {
-  if (sessionReady) return;
+  if (sessionReady && Date.now() - sessionCreatedAt < SESSION_TTL) return;
+  sessionReady = false;
   const client = await getCycleTLS();
   const res = await client.get('https://duck.ai/', {
     ja3: BROWSER_JA3,
@@ -77,6 +80,7 @@ export async function ensureSession(): Promise<void> {
   const sc = res.headers['Set-Cookie'] || res.headers['set-cookie'];
   mergeCookies(parseCookieHeader(sc));
   sessionReady = true;
+  sessionCreatedAt = Date.now();
 }
 
 export function captureResponseCookies(headers: Record<string, any>) {
@@ -118,4 +122,11 @@ export async function refreshAuth(): Promise<void> {
 export function resetSession() {
   sessionCookies = {};
   sessionReady = false;
+  sessionCreatedAt = 0;
+}
+
+export async function fullSessionRefresh(): Promise<void> {
+  resetSession();
+  await ensureSession();
+  await refreshAuth();
 }

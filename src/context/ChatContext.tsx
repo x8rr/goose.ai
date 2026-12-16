@@ -162,6 +162,11 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       for await (const event of streamChat(reader)) {
         if (event.done) break;
         if (event.error) {
+          if (event.error.includes('after retry')) {
+            clearVqdHash();
+            accumulated += `\n\n*Error: ${event.error}*`;
+            break;
+          }
           if (event.error.includes('418') || event.error.includes('403')) {
             clearVqdHash();
           }

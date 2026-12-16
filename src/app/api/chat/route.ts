@@ -1,4 +1,4 @@
-import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies, refreshAuth } from '@/lib/cycleclient';
+import { getCycleTLS, BROWSER_JA3, BROWSER_UA, CHROME_H2, ensureSession, getCookieString, captureResponseCookies, refreshAuth, fullSessionRefresh } from '@/lib/cycleclient';
 import { getFeVersion } from '@/lib/fe-version';
 
 function randomHex(len: number): string {
@@ -19,18 +19,26 @@ function buildFeSignals(): string {
   return btoa(JSON.stringify(signals));
 }
 
-export async function POST(req: Request) {
-  const { messages, model, vqdHash } = await req.json();
+async function fetchFreshVqd(): Promise<string | null> {
+  const client = await getCycleTLS();
+  const res = await client.get('https://duck.ai/duckchat/v1/status', {
+    ja3: BROWSER_JA3,
+    userAgent: BROWSER_UA,
+    http2Fingerprint: CHROME_H2,
+    headers: {
+      'x-vqd-accept': '1',
+      'Cache-Control': 'no-store',
+      Accept: '*/*',
+      Cookie: getCookieString(),
+    },
+  });
+  captureResponseCookies(res.headers);
+  if (res.status !== 200) return null;
+  const raw = res.headers['x-vqd-hash-1'] || res.headers['X-Vqd-Hash-1'];
+  return Array.isArray(raw) ? raw[0] : raw || null;
+}
 
-  if (!vqdHash) {
-    return new Response(
-      `data: ${JSON.stringify({ error: 'Missing VQD hash' })}\n\ndata: [DONE]\n\n`,
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
-  }
-
-  await ensureSession();
-  await refreshAuth();
+async function attemptChat(vqdHash: string, messages: any[], model: string) {
   const feVersion = await getFeVersion();
   const client = await getCycleTLS();
   const cookies = getCookieString();
@@ -75,75 +83,104 @@ export async function POST(req: Request) {
     ...(cookies ? { Cookie: cookies } : {}),
   };
 
-  try {
-    const chatRes = await client.post('https://duck.ai/duckchat/v1/chat', {
-      body: requestBody,
-      ja3: BROWSER_JA3,
-      userAgent: BROWSER_UA,
-      http2Fingerprint: CHROME_H2,
-      timeout: 60000,
-      headers: requestHeaders,
-    });
+  return client.post('https://duck.ai/duckchat/v1/chat', {
+    body: requestBody,
+    ja3: BROWSER_JA3,
+    userAgent: BROWSER_UA,
+    http2Fingerprint: CHROME_H2,
+    timeout: 60000,
+    headers: requestHeaders,
+  });
+}
 
+function buildSSEResponse(body: string, rawNextVqd: string) {
+  const stream = new ReadableStream({
+    start(controller) {
+      const encoder = new TextEncoder();
+      const lines = body.split('\n');
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || !trimmed.startsWith('data: ')) continue;
+        const data = trimmed.slice(6).trim();
+
+        if (data === '[DONE]') break;
+        if (data.startsWith('[') || !data) continue;
+
+        try {
+          const parsed = JSON.parse(data);
+          if (parsed.role === 'assistant' && parsed.message) {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ message: parsed.message })}\n\n`)
+            );
+          }
+        } catch {}
+      }
+
+      if (rawNextVqd) {
+        controller.enqueue(
+          encoder.encode(`data: ${JSON.stringify({ nextVqdRaw: rawNextVqd })}\n\n`)
+        );
+      }
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      controller.close();
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    },
+  });
+}
+
+function sseError(msg: string) {
+  return new Response(
+    `data: ${JSON.stringify({ error: msg })}\n\ndata: [DONE]\n\n`,
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+  );
+}
+
+export async function POST(req: Request) {
+  const { messages, model, vqdHash } = await req.json();
+
+  if (!vqdHash) return sseError('Missing VQD hash');
+
+  await ensureSession();
+  await refreshAuth();
+
+  try {
+    let chatRes = await attemptChat(vqdHash, messages, model);
     captureResponseCookies(chatRes.headers);
 
-    if (chatRes.status !== 200) {
+    if (chatRes.status === 418 || chatRes.status === 403) {
+      console.log(`[chat] got ${chatRes.status}, resetting session and retrying...`);
+      await fullSessionRefresh();
+
+      const freshVqd = await fetchFreshVqd();
+      if (!freshVqd) return sseError('Recovery failed: could not get fresh VQD');
+
+      chatRes = await attemptChat(freshVqd, messages, model);
+      captureResponseCookies(chatRes.headers);
+
+      if (chatRes.status !== 200) {
+        const errText = typeof chatRes.data === 'string' ? chatRes.data : JSON.stringify(chatRes.data);
+        return sseError(`duck.ai ${chatRes.status} after retry: ${errText?.slice(0, 300) || 'unknown'}`);
+      }
+    } else if (chatRes.status !== 200) {
       const errText = typeof chatRes.data === 'string' ? chatRes.data : JSON.stringify(chatRes.data);
-      return new Response(
-        `data: ${JSON.stringify({ error: `duck.ai ${chatRes.status}: ${errText?.slice(0, 300) || 'unknown'}` })}\n\ndata: [DONE]\n\n`,
-        { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-      );
+      return sseError(`duck.ai ${chatRes.status}: ${errText?.slice(0, 300) || 'unknown'}`);
     }
 
     const rawVqdHeader = chatRes.headers['x-vqd-hash-1'] || chatRes.headers['X-Vqd-Hash-1'] || '';
     const rawNextVqd = Array.isArray(rawVqdHeader) ? rawVqdHeader[0] : rawVqdHeader;
     const body = typeof chatRes.data === 'string' ? chatRes.data : await chatRes.text();
 
-    const stream = new ReadableStream({
-      start(controller) {
-        const encoder = new TextEncoder();
-        const lines = body.split('\n');
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || !trimmed.startsWith('data: ')) continue;
-          const data = trimmed.slice(6).trim();
-
-          if (data === '[DONE]') break;
-          if (data.startsWith('[') || !data) continue;
-
-          try {
-            const parsed = JSON.parse(data);
-            if (parsed.role === 'assistant' && parsed.message) {
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ message: parsed.message })}\n\n`)
-              );
-            }
-          } catch {}
-        }
-
-        if (rawNextVqd) {
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({ nextVqdRaw: rawNextVqd })}\n\n`)
-          );
-        }
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
-      },
-    });
+    return buildSSEResponse(body, rawNextVqd);
   } catch (err) {
     console.error('[chat]', err instanceof Error ? err.message : err);
-    return new Response(
-      `data: ${JSON.stringify({ error: `Failed: ${err instanceof Error ? err.message : String(err)}` })}\n\ndata: [DONE]\n\n`,
-      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
-    );
+    return sseError(`Failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
